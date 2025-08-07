@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ComfyUI Web Processor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .loader {
+            border: 5px solid #f3f3f3;
+            border-top: 5px solid #3498db;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .hidden {
+            display: none;
+        }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+</head>
+<body class="bg-gray-100 text-gray-800 flex items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-2xl bg-white rounded-xl shadow-lg p-8 space-y-6">
+        
+        <!-- Header -->
+        <div class="text-center">
+            <h1 class="text-3xl font-bold text-gray-900">Trình xử lý ảnh với ComfyUI</h1>
+            <p class="text-gray-500 mt-2">Tải ảnh lên, chọn tác vụ và nhận kết quả trực tiếp từ ComfyUI.</p>
+        </div>
+
+        <!-- Configuration -->
+        <div class="space-y-2">
+            <label for="comfyui-address" class="block text-sm font-medium text-gray-700">Địa chỉ ComfyUI Server</label>
+            <input type="text" id="comfyui-address" value="http://127.0.0.1:8188" class="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:ring-indigo-500 focus:border-indigo-500">
+        </div>
+
+        <!-- Image Upload -->
+        <div>
+            <label for="image-upload" class="block text-sm font-medium text-gray-700 mb-2">1. Chọn ảnh của bạn</label>
+            <input type="file" id="image-upload" accept="image/*" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 cursor-pointer">
+        </div>
+        
+        <!-- Image Preview -->
+        <div id="preview-container" class="hidden w-full aspect-video bg-gray-50 rounded-lg flex items-center justify-center border-2 border-dashed">
+            <img id="image-preview" src="#" alt="Xem trước ảnh" class="max-w-full max-h-full object-contain rounded-md">
+        </div>
+
+        <!-- Action Selection -->
+        <div>
+             <label for="action-select" class="block text-sm font-medium text-gray-700">2. Chọn tác vụ</label>
+             <select id="action-select" class="mt-1 block w-full pl-3 pr-10 py-2 text-base border-gray-300 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm rounded-md">
+                <option value="1">Tách nền (Remove Background)</option>
+                <option value="2">Chỉ lấy nền (Get Background Mask)</option>
+                <option value="3">Nâng cấp chất lượng x4 (Upscale x4)</option>
+             </select>
+        </div>
+
+        <!-- Process Button -->
+        <button id="process-button" disabled class="w-full bg-indigo-600 text-white font-bold py-3 px-4 rounded-lg hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors">
+            3. Bắt đầu xử lý
+        </button>
+
+        <!-- Status & Result -->
+        <div class="space-y-4">
+            <div id="loader" class="hidden mx-auto loader"></div>
+            <div id="status-log" class="text-sm text-center text-gray-600"></div>
+            <div id="result-container" class="w-full aspect-video bg-gray-50 rounded-lg hidden items-center justify-center border-2 border-dashed">
+                 <img id="result-image" src="#" alt="Ảnh kết quả" class="max-w-full max-h-full object-contain rounded-md">
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- DOM Elements ---
+        const imageUpload = document.getElementById('image-upload');
+        const imagePreview = document.getElementById('image-preview');
+        const previewContainer = document.getElementById('preview-container');
+        const processButton = document.getElementById('process-button');
+        const loader = document.getElementById('loader');
+        const statusLog = document.getElementById('status-log');
+        const resultContainer = document.getElementById('result-container');
+        const resultImage = document.getElementById('result-image');
+        const addressInput = document.getElementById('comfyui-address');
+        const actionSelect = document.getElementById('action-select');
+
+        let uploadedFile = null;
+
+        // --- Workflow Definition ---
+        const WORKFLOW_API_JSON = {
+          "28": {"inputs": {"image": "placeholder.jpg", "upload": "image"}, "class_type": "LoadImage"},
+          "61": {"inputs": {"model_name": "RealESRGAN_x4.pth"}, "class_type": "UpscaleModelLoader"},
+          "62": {"inputs": {"upscale_by": 4, "rescale_method": "lanczos", "upscale_model": ["61", 0], "image": ["28", 0]}, "class_type": "UpscaleImageByUsingModel"},
+          "72": {"inputs": {"model": "RMBG-2.0", "sensitivity": 1, "process_res": 1024, "mask_blur": 0, "mask_offset": -2, "invert_output": false, "refine_foreground": false, "background": "Alpha", "background_color": false, "image": ["28", 0]}, "class_type": "RMBG"},
+          "73": {"inputs": {"select": ["77", 0], "images1": ["72", 0], "images2_opt": ["75", 0], "images3_opt": ["62", 0]}, "class_type": "ImageMaskSwitch"},
+          "74": {"inputs": {"model": "RMBG-2.0", "sensitivity": 1, "process_res": 1024, "mask_blur": 0, "mask_offset": -2, "invert_output": true, "refine_foreground": false, "background": "Alpha", "background_color": false, "image": ["28", 0]}, "class_type": "RMBG"},
+          "75": {"inputs": {"mask": ["74", 1]}, "class_type": "MaskToImage"},
+          "77": {"inputs": {"Number": "1"}, "class_type": "Int"},
+          "78": {"inputs": {"filename_prefix": "WebApp_Output", "images": ["73", 0]}, "class_type": "SaveImage"}
+        };
+        
+        // --- Event Listeners ---
+        imageUpload.addEventListener('change', (event) => {
+            const files = event.target.files;
+            if (files && files[0]) {
+                uploadedFile = files[0];
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    imagePreview.src = e.target.result;
+                    previewContainer.classList.remove('hidden');
+                    processButton.disabled = false;
+                    resultContainer.classList.add('hidden');
+                    statusLog.textContent = 'Sẵn sàng để xử lý.';
+                };
+                reader.readAsDataURL(uploadedFile);
+            }
+        });
+
+        processButton.addEventListener('click', handleProcessing);
+
+        // --- Core Functions ---
+        async function handleProcessing() {
+            if (!uploadedFile) {
+                logStatus('Lỗi: Vui lòng chọn một file ảnh.', true);
+                return;
+            }
+
+            // Reset UI
+            processButton.disabled = true;
+            loader.classList.remove('hidden');
+            resultContainer.classList.add('hidden');
+
+            try {
+                // 1. Upload image
+                logStatus('Bước 1/4: Đang tải ảnh lên server ComfyUI...');
+                const uploadResponse = await uploadImage(uploadedFile);
+                if (!uploadResponse || !uploadResponse.name) {
+                    throw new Error('Tải ảnh lên thất bại. Kiểm tra console để biết chi tiết.');
+                }
+                const filename = uploadResponse.name;
+                logStatus(`Bước 1/4: Tải ảnh thành công! Tên file: ${filename}`);
+
+                // 2. Prepare and Queue Prompt
+                logStatus('Bước 2/4: Chuẩn bị và gửi yêu cầu xử lý...');
+                const prompt = preparePrompt(filename);
+                const queueResponse = await queuePrompt(prompt);
+                if (!queueResponse || !queueResponse.prompt_id) {
+                    throw new Error('Gửi yêu cầu thất bại. Kiểm tra console để biết chi tiết.');
+                }
+                const promptId = queueResponse.prompt_id;
+                logStatus(`Bước 2/4: Yêu cầu đã được nhận. Prompt ID: ${promptId}`);
+
+                // 3. Wait for result
+                logStatus('Bước 3/4: Đang chờ ComfyUI xử lý... (việc này có thể mất một lúc)');
+                const history = await pollForResult(promptId);
+                logStatus('Bước 3/4: Xử lý hoàn tất!');
+
+                // 4. Display result
+                logStatus('Bước 4/4: Đang tải và hiển thị kết quả...');
+                const outputInfo = getOutputImageInfo(history, promptId);
+                 if (!outputInfo) {
+                    throw new Error('Không tìm thấy ảnh kết quả trong phản hồi.');
+                }
+                displayResult(outputInfo);
+                logStatus('Hoàn thành!');
+
+            } catch (error) {
+                console.error(error);
+                logStatus(`Đã xảy ra lỗi: ${error.message}. Hãy đảm bảo ComfyUI đang chạy với cờ --listen và --enable-cors-header.`, true);
+            } finally {
+                loader.classList.add('hidden');
+                processButton.disabled = false;
+            }
+        }
+
+        function logStatus(message, isError = false) {
+            statusLog.textContent = message;
+            statusLog.style.color = isError ? '#ef4444' : '#4b5563';
+        }
+        
+        function preparePrompt(imageFilename) {
+            const prompt = JSON.parse(JSON.stringify(WORKFLOW_API_JSON)); // Deep copy
+            
+            // Set input image
+            prompt["28"].inputs.image = imageFilename;
+            
+            // Set selected action
+            const selectedAction = actionSelect.value;
+            prompt["77"].inputs.Number = selectedAction;
+
+            return prompt;
+        }
+
+        async function uploadImage(file) {
+            const formData = new FormData();
+            formData.append('image', file);
+            formData.append('overwrite', 'true'); // Ghi đè file nếu đã tồn tại
+
+            const response = await fetch(`${addressInput.value}/upload/image`, {
+                method: 'POST',
+                body: formData,
+            });
+            if (!response.ok) throw new Error(`Lỗi mạng: ${response.statusText}`);
+            return response.json();
+        }
+
+        async function queuePrompt(prompt) {
+            const response = await fetch(`${addressInput.value}/prompt`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt: prompt }),
+            });
+            if (!response.ok) throw new Error(`Lỗi mạng: ${response.statusText}`);
+            return response.json();
+        }
+
+        function sleep(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+
+        async function getHistory(promptId) {
+            const response = await fetch(`${addressInput.value}/history/${promptId}`);
+            if (!response.ok) throw new Error(`Lỗi mạng: ${response.statusText}`);
+            return response.json();
+        }
+
+        async function pollForResult(promptId) {
+            while (true) {
+                await sleep(2000); // Chờ 2 giây
+                const historyResponse = await getHistory(promptId);
+                if (Object.keys(historyResponse).length > 0 && historyResponse[promptId]) {
+                    return historyResponse;
+                }
+            }
+        }
+
+        function getOutputImageInfo(history, promptId) {
+            const outputs = history[promptId].outputs;
+            for (const nodeId in outputs) {
+                if (outputs[nodeId].images) {
+                    return outputs[nodeId].images[0];
+                }
+            }
+            return null;
+        }
+
+        function displayResult(outputInfo) {
+            const { filename, subfolder, type } = outputInfo;
+            const imageUrl = `${addressInput.value}/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${type}`;
+            resultImage.src = imageUrl;
+            resultContainer.classList.remove('hidden');
+        }
+
+    </script>
+</body>
+</html>
